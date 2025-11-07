@@ -56,12 +56,34 @@ var sheetID = "1tazl_ZE6HZzBZ8IVHttO1BsfwaRJ9qWKXSP6MdYy2L4"; // Replace with yo
   
 //   Logger.log("Backup stored in sheet: " + sheet.getUrl());
 // }
-function backupFormAndResponses() {  
+
+
+function backupFormAndResponses1() {  
   // === OPEN FORM & SHEET ===
   var form = FormApp.openById(formID);
   var sheet = SpreadsheetApp.openById(sheetID);
 
-  // === 1. BACKUP FORM STRUCTURE ===
+  // ---- 1. Form metadata sheet ----
+
+  var metaName = "Form_Metadata";
+  var meta = sheet.getSheetByName(metaName);
+  if (!meta) {
+    meta = sheet.insertSheet(metaName);
+  } else {
+    meta.clear();
+  }
+
+  meta.appendRow(["Key", "Value"]);
+  meta.appendRow(["Form Title", form.getTitle() || ""]);
+  try { meta.appendRow(["Form Description", form.getDescription() || ""]); } catch(e) { meta.appendRow(["Form Description", ""]); }
+  try { meta.appendRow(["Form Edit URL", form.getEditUrl() || ""]); } catch(e) { meta.appendRow(["Form Edit URL", ""]); }
+  // published URL may not be available via API for all forms; attempt catch
+  try { meta.appendRow(["Form Published URL", form.getPublishedUrl() || ""]); } catch(e) { meta.appendRow(["Form Published URL", ""]); }
+  meta.appendRow(["Form ID", form.getId() || ""]);
+  meta.appendRow(["Backup timestamp (UTC)", new Date().toISOString()]);
+
+
+  // === 2. BACKUP FORM STRUCTURE ===
   var structureSheetName = "Form_Structure_Backup";
   var structureSheet = sheet.getSheetByName(structureSheetName);
   if (!structureSheet) {
@@ -71,43 +93,76 @@ function backupFormAndResponses() {
   }
 
   // Add header
-  structureSheet.appendRow(["Title", "Type", "Choices", "Required?"]);
+    structureSheet.appendRow([
+    "Title","Type","Required", "HelpText","ChoicesJSON","GridRowsJSON","GridColsJSON","ItemId"
+  ]);
+
 
   // Loop through form items
-  var items = form.getItems();
-  for (var i = 0; i < items.length; i++) {
+    var items = form.getItems();
+    for (var i = 0; i < items.length; i++) {
     var item = items[i];
-    var title = item.getTitle();
-    var type = item.getType().toString();
-    var required = false;
-    var choices = "";
-
+    var type = item.getType();
+    var title = safeGet(item, "getTitle") || "";
+    var required = "";
     try {
-      if (item.asMultipleChoiceItem) {
-        var mc = item.asMultipleChoiceItem();
-        required = mc.isRequired();
-        choices = mc.getChoices().map(function(c){ return c.getValue(); }).join(", ");
-      } else if (item.asListItem) {
-        var li = item.asListItem();
-        required = li.isRequired();
-        choices = li.getChoices().map(function(c){ return c.getValue(); }).join(", ");
-      } else if (item.asCheckboxItem) {
-        var cb = item.asCheckboxItem();
-        required = cb.isRequired();
-        choices = cb.getChoices().map(function(c){ return c.getValue(); }).join(", ");
-      } else {
-        if (item["isRequired"]) {
-          required = item.isRequired();
-        }
+      if (typeof item.isRequired === "function") {
+        required = item.isRequired();
       }
     } catch(e) {
-      // Not all item types have choices or required
+      required = "";
+    }
+    var choicesJSON = "";
+    var gridRowsJSON = "";
+    var gridColsJSON = "";
+    var itemId = safeGet(item, "getId") || "";
+
+    try {
+      switch(type) {
+        case FormApp.ItemType.MULTIPLE_CHOICE:
+          choicesJSON = JSON.stringify(item.asMultipleChoiceItem().getChoices().map(c => c.getValue()));
+          break;
+        case FormApp.ItemType.CHECKBOX:
+          choicesJSON = JSON.stringify(item.asCheckboxItem().getChoices().map(c => c.getValue()));
+          break;
+        case FormApp.ItemType.LIST:
+          choicesJSON = JSON.stringify(item.asListItem().getChoices().map(c => c.getValue()));
+          break;
+        case FormApp.ItemType.GRID:
+          gridRowsJSON = JSON.stringify(item.asGridItem().getRows());
+          gridColsJSON = JSON.stringify(item.asGridItem().getColumns());
+          break;
+        case FormApp.ItemType.CHECKBOX_GRID:
+          gridRowsJSON = JSON.stringify(item.asCheckboxGridItem().getRows());
+          gridColsJSON = JSON.stringify(item.asCheckboxGridItem().getColumns());
+          break;
+        case FormApp.ItemType.SCALE:
+          var si = item.asScaleItem();
+          choicesJSON = JSON.stringify({
+            lower: si.getLowerBound(),
+            upper: si.getUpperBound(),
+            lowerLabel: si.getLeftLabel(),
+            upperLabel: si.getRightLabel()
+          });
+          break;
+      }
+    } catch(e) {
+      Logger.log("Metadata extraction failed for item '" + title + "': " + e);
     }
 
-    structureSheet.appendRow([title, type, choices, required]);
+    structureSheet.appendRow([
+      title,
+      String(type),
+      required,
+      choicesJSON,
+      gridRowsJSON,
+      gridColsJSON,
+      itemId
+    ]);
   }
 
-  // === 2. BACKUP RESPONSES ===
+
+  // === 3. BACKUP RESPONSES ===
   var responsesSheetName = "Form_Responses_Backup";
   var responsesSheet = sheet.getSheetByName(responsesSheetName);
   if (!responsesSheet) {
@@ -140,9 +195,10 @@ function backupFormAndResponses() {
     responsesSheet.appendRow(["No responses yet"]);
   }
 
-  // === 3. Hide THE Backup sheets (optional) ===
+  // === 4. Hide THE Backup sheets (optional) ===
   structureSheet.hideSheet();
   responsesSheet.hideSheet();
+  meta.hideSheet();
 
-  Logger.log("✅ Backup complete: Form structure & responses saved in spreadsheet.");
+  Logger.log("✅ Backup complete: Form structure & responses saved in spreadsheet " + sheet.getUrl());
 }
