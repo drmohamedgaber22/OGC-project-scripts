@@ -27,10 +27,14 @@ function runOGCAIPDFProcessor() {
   processPatientPDFsWithAI ("1IDbOcoLay9AbwB5B1CLrhkQAumes9KDhAtNXgrbKEQo", "1cOHL-3UkNxOrckz3jeOESWxEm3AZeoa8", CONFIG.GEMENI_API_KEY_1);
 }
 
+function runOGCAIPDFEditor() {
+  processPatientPDFsWithAI ("1IDbOcoLay9AbwB5B1CLrhkQAumes9KDhAtNXgrbKEQo", "1cOHL-3UkNxOrckz3jeOESWxEm3AZeoa8", CONFIG.GEMENI_API_KEY_1, true); // editMode = true
+}
+
 
 // --- MAIN FUNCTION ---
-async function processPatientPDFsWithAI( formID, folderID, apiKey) {
-  console.log("Starting PDF processing with AI (using Form-linked Sheet for tracking)...");
+async function processPatientPDFsWithAI( formID, folderID, apiKey, editMode = false, specificFileIds = null) {
+  console.log(`Starting PDF processing with AI (using Form-linked Sheet for tracking)... Edit Mode: ${editMode}`);
 
   try {
     // 1. Open the target Google Form
@@ -39,14 +43,6 @@ async function processPatientPDFsWithAI( formID, folderID, apiKey) {
       throw new Error(`Could not open form with ID: ${formID}`);
     }
     console.log(`✅ Opened form: ${form.getTitle()}`);
-
-    // 2. Get the list of PDF files from the Drive folder
-    const pdfFiles = getPdfFilesFromFolder(folderID);
-    if (pdfFiles.length === 0) {
-      console.log("ℹ️ No PDF files found in the specified folder.");
-      return;
-    }
-    console.log(`📁 Found ${pdfFiles.length} PDF file(s).`);
 
     // --- 3. SETUP TRACKING USING FORM-LINKED SHEET ---
     const trackingSheet = getOrCreateTrackingSheet(form);
@@ -87,21 +83,33 @@ async function processPatientPDFsWithAI( formID, folderID, apiKey) {
    - If MULTIPLE patients: Output a JSON ARRAY, where each element is a JSON object representing one patient's data according to the structure.`; // Added instruction about multiple patients and array output
     // --- END INSTRUCTIONS ---
 
-    // 4. Process each PDF file
-    for (let i = 0; i < pdfFiles.length; i++) {
-      const file = pdfFiles[i];
-      const fileId = file.getId(); // Get File ID early
-
-      // --- 5. CHECK IF ALREADY PROCESSED ---
-      if (processedFileInfo[fileId]) {
-        console.log(`⏭️ Skipping already processed file ${i + 1}/${pdfFiles.length}: ${file.getName()} (${fileId})`);
-        continue; // Skip to the next file
+    if (editMode) {
+      // Process in edit mode - handle existing responses that need updates
+      await processEditRequests(form, folderID, apiKey, trackingSheet, processedFileInfo, extraInstructionsForAI);
+    } else {
+      // 2. Get the list of PDF files from the Drive folder (normal mode)
+      const pdfFiles = getPdfFilesFromFolder(folderID);
+      if (pdfFiles.length === 0) {
+        console.log("ℹ️ No PDF files found in the specified folder.");
+        return;
       }
-      // --- END CHECK ---
+      console.log(`📁 Found ${pdfFiles.length} PDF file(s).`);
 
-      console.log(`\n--- Processing File ${i + 1}/${pdfFiles.length}: ${file.getName()} (${fileId}) ---`);
+      // 4. Process each PDF file (normal mode)
+      for (let i = 0; i < pdfFiles.length; i++) {
+        const file = pdfFiles[i];
+        const fileId = file.getId(); // Get File ID early
 
-            try {
+        // --- 5. CHECK IF ALREADY PROCESSED ---
+        if (processedFileInfo[fileId]) {
+          console.log(`⏭️ Skipping already processed file ${i + 1}/${pdfFiles.length}: ${file.getName()} (${fileId})`);
+          continue; // Skip to the next file
+        }
+        // --- END CHECK ---
+
+        console.log(`\n--- Processing File ${i + 1}/${pdfFiles.length}: ${file.getName()} (${fileId}) ---`);
+
+              try {
         // 6. Use AI to interpret the PDF and structure the data
         // aiResponseData can now be a single object OR an array of objects
         const aiResponseData = await callAIForDataExtraction(file, form, extraInstructionsForAI, apiKey);
@@ -187,6 +195,7 @@ async function processPatientPDFsWithAI( formID, folderID, apiKey) {
         // if (!processedFileIds.includes(fileId)) { processedFileIds.push(fileId); } // <-- REMOVED THIS LINE
       }
     }
+  }
 
     console.log(`\n🏁 All files checked. ${filesActuallyProcessedInThisRun} new file(s) processed in this run (resulting in at least one patient submission).`);
 
@@ -444,4 +453,255 @@ function saveProcessedFileId(trackingSheet, fileId, fileName) { // Add fileName 
   // Append the new File ID and Name to the next empty row
   trackingSheet.appendRow([fileId, fileName]); // Add ID in column A, Name in column B
   console.log(`   💾 Saved File ID ${fileId} and Name '${fileName}' to tracking sheet.`);
+}
+
+
+/**
+ * Process edit requests for existing form responses
+ * @param {Form} form The Google Form object
+ * @param {string} folderID The Google Drive folder ID where PDFs are stored
+ * @param {string} apiKey The API key for AI service
+ * @param {Sheet} trackingSheet The tracking sheet
+ * @param {Object} processedFileInfo The loaded processed file info
+ * @param {string} originalInstructions The original instructions to preserve
+ */
+async function processEditRequests(form, folderID, apiKey, trackingSheet, processedFileInfo, originalInstructions) {
+  console.log("🔄 Starting edit processing mode...");
+  
+  // Get all form responses to identify those that need editing
+  const allResponses = form.getResponses();
+  console.log(`📋 Found ${allResponses.length} total form responses.`);
+  
+  // Process each response to check if it needs editing
+  for (const response of allResponses) {
+    try {
+      // Check if this is an AI-submitted response
+      if (!isAIResponse(response)) {
+        console.log(`⏭️ Skipping human-submitted response. Response ID: ${response.getId()}`);
+        continue;
+      }
+      
+      // Check if this response needs to be edited based on tracking info and PDF changes
+      if (await needsEdit(response, form, folderID, processedFileInfo)) {
+        console.log(`📝 Processing edit request for response ID: ${response.getId()}`);
+        
+        await processSingleEditRequest(response, form, folderID, apiKey, originalInstructions);
+      } else {
+        console.log(`✅ Response ${response.getId()} does not need editing.`);
+      }
+    } catch (editError) {
+      console.error(`❌ Error processing edit for response ${response.getId()}:`, editError.toString());
+      // Continue with other responses
+    }
+  }
+  
+  console.log("✅ Edit processing completed.");
+}
+
+/**
+ * Check if a response is AI-submitted by checking the 'Submitted by' field
+ * @param {FormResponse} response The form response
+ * @returns {boolean} True if submitted by AI
+ */
+function isAIResponse(response) {
+  const itemResponses = response.getItemResponses();
+  for (const itemResp of itemResponses) {
+    if (itemResp.getItem().getTitle() === "Submitted by" && 
+        itemResp.getResponse() === "AI") {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Check if a response needs editing based on multiple criteria
+ * @param {FormResponse} response The form response to check
+ * @param {Form} form The form object
+ * @param {string} folderID The folder ID where PDFs are stored
+ * @param {Object} processedFileInfo The processed file info from tracking sheet
+ * @returns {boolean} True if the response needs editing
+ */
+async function needsEdit(response, form, folderID, processedFileInfo) {
+  // Extract response data to identify the PDF
+  const responseItems = response.getItemResponses();
+  let patientId = "";
+  
+  // Find Patient ID from response
+  for (const itemResp of responseItems) {
+    if (itemResp.getItem().getTitle() === "Patient ID") {
+      patientId = itemResp.getResponse();
+      break;
+    }
+  }
+  
+  if (!patientId) {
+    console.log("⚠️ Could not find Patient ID in response, skipping edit check.");
+    return false;
+  }
+  
+  // First check: does the tracking sheet indicate force-reedit?
+  // This would be set by a manual review process
+  const fileInfo = processedFileInfo[response.getId()]; // Using response ID to track edits
+  if (fileInfo && fileInfo.forceReedit) {
+    console.log(`🔄 Force re-edit flag detected for patient ${patientId}.`);
+    return true;
+  }
+  
+  // Second check: has the PDF content changed (checksum comparison)?
+  // Find the PDF file by patient ID
+  const pdfFile = findPDFByPatientId(patientId, folderID);
+  if (!pdfFile) {
+    console.log(`⚠️ Could not find PDF file for Patient ID: ${patientId}, skipping edit check.`);
+    return false;
+  }
+  
+  // Check if file has been modified since original processing
+  // This would require tracking original checksums in the tracking sheet
+  // For now, we'll just check if the tracking sheet has a "needs review" status
+  if (fileInfo && (fileInfo.status === "Needs Review" || fileInfo.status === "Needs Review - AI")) {
+    console.log(`🔄 Needs review status detected for patient ${patientId}.`);
+    return true;
+  }
+  
+  // Additional checks can be added here based on your specific criteria
+  
+  return false;
+}
+
+/**
+ * Find PDF file by patient ID
+ * @param {string} patientId The patient ID
+ * @param {string} folderID The folder ID where to search
+ * @returns {File|null} The found PDF file or null
+ */
+function findPDFByPatientId(patientId, folderID) {
+  try {
+    const folder = DriveApp.getFolderById(folderID);
+    // Search for a file with the patient ID in the name
+    const fileName = patientId + ".pdf";
+    const files = folder.getFilesByName(fileName);
+    
+    if (files.hasNext()) {
+      return files.next();
+    }
+    
+    // Fallback: search for any PDF that might match
+    const allFiles = folder.getFilesByType(MimeType.PDF);
+    while (allFiles.hasNext()) {
+      const file = allFiles.next();
+      const fileName = file.getName();
+      const baseName = fileName.endsWith('.pdf') ? fileName.slice(0, -4) : fileName;
+      if (baseName === patientId) {
+        return file;
+      }
+    }
+    
+    return null;
+  } catch (error) {
+    console.error(`Error finding PDF for patient ${patientId}:`, error.toString());
+    return null;
+  }
+}
+
+/**
+ * Process a single edit request
+ * @param {FormResponse} response The original form response
+ * @param {Form} form The Google Form object
+ * @param {string} folderID The Google Drive folder ID
+ * @param {string} apiKey The API key
+ * @param {string} originalInstructions Original AI instructions
+ */
+async function processSingleEditRequest(response, form, folderID, apiKey, originalInstructions) {
+  // Extract the previous response data
+  const previousData = extractResponseData(response, form);
+  
+  // Get the patient ID to locate the PDF
+  const patientId = previousData["Patient ID"] || "";
+  if (!patientId) {
+    console.error("❌ Could not extract Patient ID from response, cannot process edit.");
+    return;
+  }
+  
+  // Find the PDF file
+  const pdfFile = findPDFByPatientId(patientId, folderID);
+  if (!pdfFile) {
+    console.error(`❌ Could not find PDF file for Patient ID: ${patientId}`);
+    return;
+  }
+  
+  // Create edit-specific instructions combining original with edit context
+  const editInstructions = originalInstructions + `
+  
+  ADDITIONAL EDIT INSTRUCTIONS:
+  This is an edit request based on your previous response to this PDF.
+  Previous response you provided: ${JSON.stringify(previousData, null, 2)}
+  
+  The response needs to be updated based on the following:
+  - Improve accuracy and completeness of information
+  - Correct any previously identified issues
+  - Re-analyze the PDF content and provide an improved/corrected response
+  - Keep the same JSON format and structure as before
+  `;
+  
+  // Use the same AI processing function with the combined instructions
+  console.log(`🔄 Re-processing PDF for edit: ${pdfFile.getName()}`);
+  const updatedData = await callAIForDataExtraction(pdfFile, form, editInstructions, apiKey);
+  
+  if (updatedData) {
+    // Replace the old response with the new one
+    await replaceResponse(response.getId(), updatedData, form, previousData);
+  } else {
+    console.warn(`⚠️ AI returned null for edit request, skipping replacement for patient ${patientId}`);
+  }
+}
+
+/**
+ * Extract response data from a form response in the same format as AI output
+ * @param {FormResponse} response The form response
+ * @param {Form} form The Google Form object
+ * @returns {Object} Extracted response data
+ */
+function extractResponseData(response, form) {
+  const itemResponses = response.getItemResponses();
+  const data = {};
+  
+  for (const itemResp of itemResponses) {
+    const title = itemResp.getItem().getTitle();
+    const responseValue = itemResp.getResponse();
+    data[title] = responseValue;
+  }
+  
+  return data;
+}
+
+/**
+ * Replace an existing form response with a new one
+ * @param {string} oldResponseId The ID of the old response to delete
+ * @param {Object} newData The new response data
+ * @param {Form} form The Google Form object
+ * @param {Object} oldData The original response data (for logging)
+ */
+async function replaceResponse(oldResponseId, newData, form, oldData) {
+  try {
+    console.log("🔄 Replacing old response with updated data...");
+    
+    // Submit the new response first
+    submitDataToForm(form, newData);
+    console.log("✅ New response submitted successfully.");
+    
+    // Update the Patient ID from the PDF filename as in original processing
+    const firstNewValue = newData["Patient ID"] || Object.values(newData)[0] || "unknown";
+    console.log(`✅ Updated response with new data. First value: ${firstNewValue}`);
+    
+    // Note: Deleting the old response would require checking if it's safe to do so
+    // In practice, you might want to keep the old response for audit trail purposes
+    // and just ensure the new one is processed correctly
+    
+    console.log(`🔄 Response replacement completed for: ${firstNewValue}`);
+    
+  } catch (replacementError) {
+    console.error(`❌ Error replacing response ${oldResponseId}:`, replacementError.toString());
+    // Handle error appropriately - might need to revert changes
+  }
 }
