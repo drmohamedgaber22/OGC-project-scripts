@@ -1,0 +1,7 @@
+# Local extraction backups (large binaries)
+/docs/data/backups/
+
+# OS/editor noise
+.DS_Store
+*.swp
+*.swo
