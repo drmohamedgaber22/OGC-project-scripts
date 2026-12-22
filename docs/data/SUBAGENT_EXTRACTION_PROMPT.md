@@ -19,7 +19,12 @@ Read the first PNG of the first assigned ID with the image/vision reader. If ima
 For EACH assigned ID read ALL pages (page 1 = demographics/exam; page 2 = pedigree/notes/ERG/VEP/MRI; some have >2 pages). Extract only what is visibly written. Never guess clinical, genetic, numerical, or date values; unknown stays absent. Patient ID comes from filename/handwritten top-left (ignore scribbled page-2 numbers). "H:" dates are Hijri — use Gregorian DOB/exam date lines. Arabic text: transcribe only what is clearly legible; note illegible parts in qc_notes.
 
 ## Output
-Write a JSON array (one object per patient) to the exact output path assigned. Every key must exist in `docs/data/headers.txt`. Validate JSON parses and no unknown keys. Do NOT modify the master workbook.
+Write TWO outputs per batch (both required):
+
+1) **Master-row JSON** (schema-safe): JSON array (one object per patient) at the exact assigned output path. Every key must exist in `docs/data/headers.txt`. No unknown keys. This goes into the Excel.
+2) **Per-patient full JSON** (complete capture): one file per patient at `docs/data/per_patient_json/<ID>.json` containing ALL data visible on the sheet, including a `pedigree` block (text/structured description of every symbol, generation, sex, affected status, consanguinity lines, labels, miscarriages, twins, numbers) and any finding not covered by Excel columns. This is the lossless record.
+
+Validate master-row JSON parses and has no unknown keys. Do NOT modify the master workbook.
 
 ## Coding conventions (mandatory)
 - patient_id: string ("85"). sex Male/Female; sex_code 1/2.

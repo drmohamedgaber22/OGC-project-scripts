@@ -20,9 +20,12 @@ Do not re-read large files unnecessarily. Use `headers.txt`/validator already in
 ## Fast parallel workflow
 - PNGs already rendered: `/tmp/opencode/<ID>_p-*.png` for batches 02–20.
 - Process batches in order from `docs/data/extraction_batches/batch_*.txt` (batch_03 next incomplete, then 04..20).
-- For each batch: launch up to **5 subagents in parallel** (5 PDFs each). Subagents only write JSON to `/tmp/opencode/rows/batch_XX_<ids>.json`; they must NOT touch master.
-- Subagent prompt: "Read /tmp/opencode/SUBAGENT_EXTRACTION_PROMPT.md and follow exactly. Assigned IDs: ... Output: /tmp/opencode/rows/<name>.json. Do not modify master. Exam dates are 2020/2021 usually; if 2026, crop-verify with /tmp/opencode/crop.py."
-- When a JSON lands: validate, spot-check any 2026 exam date, apply, normalize, update progress, commit+push. Then launch next chunk.
+- For each batch: launch up to **5 subagents in parallel** (5 PDFs each). Subagents must NOT touch master.
+- Each subagent writes TWO outputs:
+  1) Master-row JSON (schema-safe, keys only from `docs/data/headers.txt`) to `/tmp/opencode/rows/batch_XX_<ids>.json` (or `.tmp/rows/` on Windows) — this is what gets applied to Excel.
+  2) Per-patient full JSON (lossless, includes `pedigree` block + any unmapped findings) to `docs/data/per_patient_json/<ID>.json` — this preserves all sheet data including pedigree.
+- Subagent prompt: "Read docs/data/SUBAGENT_EXTRACTION_PROMPT.md and follow exactly. Assigned IDs: ... Master JSON: <path>. Per-patient JSONs: docs/data/per_patient_json/<ID>.json. Do not modify master. Exam dates are 2020/2021 usually; if 2026, crop-verify."
+- When a JSON lands: validate master JSON, spot-check any 2026 exam date, apply, normalize, update progress, commit+push (include per_patient_json). Then launch next chunk.
 
 ## Commands (copy/paste)
 ```bash
@@ -46,7 +49,7 @@ python3 -P scripts/normalize_coding_conventions.py
 Commit only relevant extraction files (do NOT add unrelated dirty files like ophthalmology_emr, flake, random PDFs, .opencode).
 
 ```bash
-git add docs/data/Ocular_Genetics_ALL_PATIENTS.xlsx docs/data/EXTRACTION_PROGRESS.md docs/data/HANDOVER_NOTES_AGENTS.md docs/data/AGENT_CONTINUATION_INSTRUCTIONS.md docs/data/unidentified_files.md docs/data/extraction_batches docs/data/unprocessed_*.txt scripts/apply_extracted_rows.py scripts/normalize_coding_conventions.py scripts/render_pdf_pages.sh
+git add docs/data/Ocular_Genetics_ALL_PATIENTS.xlsx docs/data/EXTRACTION_PROGRESS.md docs/data/HANDOVER_NOTES_AGENTS.md docs/data/AGENT_CONTINUATION_INSTRUCTIONS.md docs/data/unidentified_files.md docs/data/extraction_batches docs/data/unprocessed_*.txt docs/data/per_patient_json docs/data/headers.txt docs/data/SUBAGENT_EXTRACTION_PROMPT.md scripts
 git commit -m "ogc: extract batch_XX <ids>"
 git push
 ```
