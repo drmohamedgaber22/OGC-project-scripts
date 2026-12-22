@@ -1,7 +1,11 @@
 # Local extraction backups (large binaries)
 /docs/data/backups/
 
+# Local tool state
+/.opencode/
+
 # OS/editor noise
 .DS_Store
 *.swp
 *.swo
+
